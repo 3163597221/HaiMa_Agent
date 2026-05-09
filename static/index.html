@@ -1,0 +1,351 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Personal Chief Chat</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f5f7fb;
+      --panel: #ffffff;
+      --text: #1f2937;
+      --muted: #6b7280;
+      --border: #d1d5db;
+      --primary: #2563eb;
+      --assistant: #eef4ff;
+      --user: #e7f7ee;
+      --danger: #dc2626;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: "Microsoft YaHei", "PingFang SC", sans-serif;
+    }
+    .container {
+      max-width: 920px;
+      margin: 24px auto;
+      padding: 0 16px;
+    }
+    .panel {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+      box-shadow: 0 4px 20px rgba(0, 0, 0, 0.04);
+    }
+    h1 {
+      margin: 0 0 6px;
+      font-size: 22px;
+    }
+    .sub {
+      margin: 0 0 14px;
+      color: var(--muted);
+      font-size: 14px;
+    }
+    .controls {
+      display: grid;
+      grid-template-columns: 1fr 1fr auto auto;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+    input, textarea, button {
+      width: 100%;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      font-size: 14px;
+      padding: 10px 12px;
+    }
+    textarea {
+      min-height: 80px;
+      resize: vertical;
+    }
+    button {
+      cursor: pointer;
+      background: var(--primary);
+      color: #fff;
+      border: none;
+      font-weight: 600;
+    }
+    button.secondary {
+      background: #4b5563;
+    }
+    button.upload {
+      background: #0f766e;
+    }
+    button.danger {
+      background: var(--danger);
+    }
+    button:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
+    }
+    .chat {
+      height: 52vh;
+      min-height: 320px;
+      overflow-y: auto;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+      background: #fff;
+      margin-bottom: 12px;
+    }
+    .msg {
+      padding: 10px 12px;
+      border-radius: 10px;
+      margin-bottom: 10px;
+      white-space: pre-wrap;
+      line-height: 1.45;
+    }
+    .msg.user { background: var(--user); }
+    .msg.assistant { background: var(--assistant); }
+    .meta {
+      display: block;
+      color: var(--muted);
+      font-size: 12px;
+      margin-bottom: 6px;
+    }
+    .footer {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      color: var(--muted);
+      font-size: 12px;
+    }
+    @media (max-width: 760px) {
+      .controls {
+        grid-template-columns: 1fr;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main class="container">
+    <section class="panel">
+      <h1>Personal Chief 对话页</h1>
+      <p class="sub">前端直接调用后端接口：流式聊天、历史消息、清空会话。</p>
+
+      <div class="controls">
+        <input id="threadIdInput" placeholder="thread_id（留空自动生成）" />
+        <input id="imageUrlInput" placeholder="可选：图片 URL（用于识别食材）" />
+        <button class="secondary" id="loadBtn">加载历史</button>
+        <button class="danger" id="clearBtn">清空会话</button>
+      </div>
+      <div class="controls">
+        <input id="fileInput" type="file" accept="image/*" />
+        <input id="fileNameInput" placeholder="未选择本地图片" readonly />
+        <button class="upload" id="uploadBtn">上传图片</button>
+        <button class="secondary" id="useLocalBtn">上传后用于本次提问</button>
+      </div>
+
+      <div class="chat" id="chatBox"></div>
+
+      <textarea id="messageInput" placeholder="请输入你的问题，例如：我有鸡蛋、番茄、土豆，给我推荐三道菜..."></textarea>
+      <div style="margin-top:8px;">
+        <button id="sendBtn">发送（流式）</button>
+      </div>
+
+      <div class="footer">
+        <span id="status">就绪</span>
+        <span>接口前缀：`/api/v1`</span>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const API_BASE = "/api/v1";
+    const chatBox = document.getElementById("chatBox");
+    const threadIdInput = document.getElementById("threadIdInput");
+    const imageUrlInput = document.getElementById("imageUrlInput");
+    const messageInput = document.getElementById("messageInput");
+    const sendBtn = document.getElementById("sendBtn");
+    const clearBtn = document.getElementById("clearBtn");
+    const loadBtn = document.getElementById("loadBtn");
+    const fileInput = document.getElementById("fileInput");
+    const fileNameInput = document.getElementById("fileNameInput");
+    const uploadBtn = document.getElementById("uploadBtn");
+    const useLocalBtn = document.getElementById("useLocalBtn");
+    const statusEl = document.getElementById("status");
+    let uploadedImageUrl = "";
+
+    function uuid() {
+      if (window.crypto && window.crypto.randomUUID) return window.crypto.randomUUID();
+      return "thread-" + Date.now();
+    }
+
+    function getThreadId() {
+      let v = threadIdInput.value.trim();
+      if (!v) {
+        v = localStorage.getItem("personal-chief-thread-id") || uuid();
+        threadIdInput.value = v;
+      }
+      localStorage.setItem("personal-chief-thread-id", v);
+      return v;
+    }
+
+    function setStatus(text) {
+      statusEl.textContent = text;
+    }
+
+    async function uploadSelectedImage() {
+      const file = fileInput.files && fileInput.files[0];
+      if (!file) {
+        alert("请先选择本地图片文件");
+        return "";
+      }
+
+      uploadBtn.disabled = true;
+      useLocalBtn.disabled = true;
+      setStatus("上传图片中...");
+
+      try {
+        const form = new FormData();
+        form.append("file", file);
+        const uploadRes = await fetch(API_BASE + "/oss/upload", {
+          method: "POST",
+          body: form
+        });
+        if (!uploadRes.ok) {
+          const errText = await uploadRes.text();
+          throw new Error("上传失败：" + uploadRes.status + " " + errText);
+        }
+        const uploadData = await uploadRes.json();
+
+        uploadedImageUrl = uploadData.accessUrl;
+        imageUrlInput.value = uploadedImageUrl;
+        setStatus("图片上传成功");
+        return uploadedImageUrl;
+      } catch (err) {
+        setStatus("图片上传失败");
+        alert(err.message || String(err));
+        return "";
+      } finally {
+        uploadBtn.disabled = false;
+        useLocalBtn.disabled = false;
+      }
+    }
+
+    function addMessage(role, content) {
+      const div = document.createElement("div");
+      div.className = "msg " + role;
+      const label = role === "user" ? "你" : "私厨助手";
+      div.innerHTML = '<span class="meta">' + label + "</span>";
+      const contentNode = document.createElement("div");
+      contentNode.textContent = content || "";
+      div.appendChild(contentNode);
+      chatBox.appendChild(div);
+      chatBox.scrollTop = chatBox.scrollHeight;
+      return contentNode;
+    }
+
+    async function loadMessages() {
+      const threadId = getThreadId();
+      setStatus("加载历史中...");
+      try {
+        const res = await fetch(API_BASE + "/chat/messages?thread_id=" + encodeURIComponent(threadId));
+        if (!res.ok) throw new Error("加载失败：" + res.status);
+        const data = await res.json();
+        chatBox.innerHTML = "";
+        (data.messages || []).forEach((m) => {
+          const role = m.role === "assistant" ? "assistant" : "user";
+          const content = typeof m.content === "string" ? m.content : JSON.stringify(m.content, null, 2);
+          addMessage(role, content);
+        });
+        setStatus("历史加载完成");
+      } catch (err) {
+        setStatus("加载历史失败");
+        alert(err.message || String(err));
+      }
+    }
+
+    async function clearMessages() {
+      const threadId = getThreadId();
+      if (!confirm("确认清空该 thread 的历史消息吗？")) return;
+      setStatus("清空中...");
+      try {
+        const res = await fetch(API_BASE + "/chat/messages?thread_id=" + encodeURIComponent(threadId), { method: "DELETE" });
+        if (!res.ok) throw new Error("清空失败：" + res.status);
+        chatBox.innerHTML = "";
+        setStatus("已清空");
+      } catch (err) {
+        setStatus("清空失败");
+        alert(err.message || String(err));
+      }
+    }
+
+    async function sendMessage() {
+      const message = messageInput.value.trim();
+      if (!message) return;
+
+      const threadId = getThreadId();
+      const imageUrl = imageUrlInput.value.trim() || uploadedImageUrl;
+
+      sendBtn.disabled = true;
+      setStatus("流式响应中...");
+
+      addMessage("user", message);
+      messageInput.value = "";
+      const assistantNode = addMessage("assistant", "");
+
+      try {
+        const res = await fetch(API_BASE + "/chat/stream", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            message: message,
+            image_url: imageUrl || null,
+            thread_id: threadId
+          })
+        });
+        if (!res.ok || !res.body) throw new Error("请求失败：" + res.status);
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder("utf-8");
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          assistantNode.textContent += decoder.decode(value, { stream: true });
+          chatBox.scrollTop = chatBox.scrollHeight;
+        }
+        assistantNode.textContent += decoder.decode();
+        setStatus("完成");
+      } catch (err) {
+        assistantNode.textContent += "\n[请求失败] " + (err.message || String(err));
+        setStatus("请求失败");
+      } finally {
+        sendBtn.disabled = false;
+      }
+    }
+
+    sendBtn.addEventListener("click", sendMessage);
+    loadBtn.addEventListener("click", loadMessages);
+    clearBtn.addEventListener("click", clearMessages);
+    uploadBtn.addEventListener("click", uploadSelectedImage);
+    useLocalBtn.addEventListener("click", async () => {
+      const url = await uploadSelectedImage();
+      if (url) {
+        alert("已上传并自动填入 image_url，可以直接发送问题。");
+      }
+    });
+    fileInput.addEventListener("change", () => {
+      const file = fileInput.files && fileInput.files[0];
+      fileNameInput.value = file ? file.name : "未选择本地图片";
+      uploadedImageUrl = "";
+    });
+    messageInput.addEventListener("keydown", (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === "Enter") sendMessage();
+    });
+
+    (function init() {
+      const saved = localStorage.getItem("personal-chief-thread-id");
+      threadIdInput.value = saved || uuid();
+      localStorage.setItem("personal-chief-thread-id", threadIdInput.value);
+      setStatus("就绪");
+    })();
+  </script>
+</body>
+</html>
